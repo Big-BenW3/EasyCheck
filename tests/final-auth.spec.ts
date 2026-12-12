@@ -37,10 +37,16 @@ test("Neon account, validation, session reload, logout", async ({ page, request 
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible({ timeout: 15_000 });
 });
 
-test("tabs, empty states, and CGPA scale", async ({ page }) => {
+test("tabs, empty states, and CGPA scale", async ({ page, request }) => {
+  // Fresh user with no scans, so the empty states are deterministic even though
+  // the seeded student's persisted results now load from Neon on login.
+  const freshReg = "20250001122";
+  const freshName = "Fresh Student";
+  await request.post("/api/auth/register", { data: { fullName: freshName, registrationNumber: freshReg } }).catch(() => null);
+
   await page.goto("/");
-  await page.locator('input[autocomplete="name"]').fill(name);
-  await page.locator('input[autocomplete="username"]').fill(reg);
+  await page.locator('input[autocomplete="name"]').fill(freshName);
+  await page.locator('input[autocomplete="username"]').fill(freshReg);
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("heading", { name: "Scan result sheets" })).toBeVisible({ timeout: 15_000 });
 
