@@ -17,7 +17,7 @@ const spring = { type:"spring" as const, stiffness:400, damping:30 };
 
 export default function WorkspacePro() {
   const [tab,setTab] = useState<Tab>("scan");
-  const [authOpen,setAuthOpen] = useState(false);
+  const [authOpen,setAuthOpen] = useState(true);
   const [authReady,setAuthReady] = useState(false);
   const [authMode,setAuthMode] = useState<"login"|"register">("login");
   const [showReg,setShowReg] = useState(false);

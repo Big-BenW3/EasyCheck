@@ -17,5 +17,5 @@ export default defineConfig({
     { name: "chromium", use: { ...devices["Desktop Chrome"] } }
   ],
   workers: 1,
-  testMatch: "final-auth.spec.ts",
+  testMatch: /overflow|final-auth/,
 });
