@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
+import { desc, eq } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { getDb } from "@/db";
 import { uploadBatches, resultMatches } from "@/db/schema";
@@ -54,22 +55,49 @@ export async function POST(request: Request) {
 
     const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
     const parts = body.images.map((image, index) => ({
-      text: `Image index ${index}: ${image.name}. Client blur score ${image.sharpness}. likely_blurry=${image.likelyBlurry}`
+      text: `Image index ${index}: ${image.name}. Extract every course row belonging only to registration number ${body.regNumber}. Ignore every other student row. Verify CA plus Exam equals Total. Return null when unreadable. Client blur score ${image.sharpness}. likely_blurry=${image.likelyBlurry}.`
     }));
 
     body.images.forEach((image, index) => {
       parts.push({ inlineData: { mimeType: "image/jpeg", data: image.dataUrl.split(",", 2)[1] } } as never);
     });
 
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: [{ role: "user", parts }],
-      config: {
-        temperature: 0.1,
-        responseMimeType: "application/json",
-        responseJsonSchema: responseSchema
+    let response;
+    let lastError: unknown = null;
+    // Retry transient network/DNS failures and model-overload errors (common on flaky networks).
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        response = await ai.models.generateContent({
+          model: process.env.GEMINI_MODEL || "gemini-3.8-flash",
+          contents: [{ role: "user", parts }],
+          config: {
+            temperature: 0.1,
+            responseMimeType: "application/json",
+            responseJsonSchema: responseSchema
+          }
+        });
+        lastError = null;
+        break;
+      } catch (aiError) {
+        lastError = aiError;
+        const errObj = aiError as { status?: number; message?: string; error?: { message?: string; status?: string } };
+        const detail = errObj?.error?.message || errObj?.message || "Gemini request failed";
+        const retryable = /fetch failed|ECONNRESET|ETIMEDOUT|ECONNREFUSED|UND_ERR|high demand|UNAVAILABLE|503/i.test(detail);
+        console.error(`[scan-results] Gemini attempt ${attempt + 1} failed:`, errObj?.status || "", detail);
+        if (!retryable || attempt === 2) break;
+        await new Promise((resolve) => setTimeout(resolve, 3000 * (attempt + 1)));
       }
-    });
+    }
+    if (!response) {
+      // Surface the actual Gemini failure (suspended project, invalid key, quota) so the student knows why.
+      const errObj = lastError as { status?: number; message?: string; error?: { message?: string; status?: string } } | null;
+      const detail = errObj?.error?.message || errObj?.message || "Gemini request failed";
+      const suspended = /suspend|CONSUMER_SUSPENDED|PERMISSION_DENIED/i.test(detail);
+      const message = suspended
+        ? "Gemini rejected this scan: the API project is suspended or the key is invalid. Update GEMINI_API_KEY, then retry."
+        : `Gemini request failed: ${detail}`;
+      return NextResponse.json({ error: message }, { status: 502 });
+    }
 
     const parsed = JSON.parse(response.text ?? '{"matches":[]}');
     const db = getDb();
@@ -107,5 +135,63 @@ export async function POST(request: Request) {
     return NextResponse.json(parsed);
   } catch (error) {
     return NextResponse.json({ error: error instanceof z.ZodError ? "Invalid batch payload" : "Scan failed" }, { status: 400 });
+  }
+}
+
+function toNumber(value: string | number | null): number | null {
+  if (value === null || value === undefined) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Refresh-persistence: return the most recent scan batch's matches for the signed-in student.
+export async function GET() {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+
+  try {
+    const db = getDb();
+    const [latestBatch] = await db
+      .select({ id: uploadBatches.id })
+      .from(uploadBatches)
+      .where(eq(uploadBatches.userId, session.userId))
+      .orderBy(desc(uploadBatches.createdAt))
+      .limit(1);
+
+    if (!latestBatch) return NextResponse.json({ matches: [] });
+
+    const rows = await db
+      .select()
+      .from(resultMatches)
+      .where(eq(resultMatches.batchId, latestBatch.id));
+
+    const seen = new Set<string>();
+    const matches = rows
+      .map((row) => ({
+        subject_or_course: row.subjectOrCourse,
+        credit_unit: row.creditUnit,
+        matched_reg_no: row.matchedRegNo,
+        ca_score: toNumber(row.caScore),
+        exam_score: toNumber(row.examScore),
+        total_score: toNumber(row.totalScore),
+        grade: row.grade,
+        image_clarity: row.imageClarity as "clear" | "slightly_blurry" | "unreadable_blurry",
+        is_math_valid: row.isMathValid,
+        audit_note: row.auditNote,
+        image_index: row.imageIndex,
+        sourceName: row.sourceFilename ?? undefined
+      }))
+      // De-duplicate identical course names so a re-scan reads cleanly across refreshes.
+      .filter((match) => {
+        const key = match.subject_or_course.trim().toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+
+    return NextResponse.json({ matches });
+  } catch (error) {
+    console.error("[scan-results] load failed:", error);
+    return NextResponse.json({ error: "Unable to load saved results" }, { status: 500 });
   }
 }

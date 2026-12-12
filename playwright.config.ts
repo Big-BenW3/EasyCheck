@@ -17,5 +17,5 @@ export default defineConfig({
     { name: "chromium", use: { ...devices["Desktop Chrome"] } }
   ],
   workers: 1,
-  testMatch: /overflow|final-auth/,
+  testMatch: /journey|overflow|final-auth|persistence-pro|scan-realproof|live-gemini/,
 });

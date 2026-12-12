@@ -1,6 +1,5 @@
 # EasyCheck
-
-EasyCheck is a full-stack Next.js application for students to upload university result sheets, verify extracted scores, and calculate CGPA.
+that iswhack told youto show me pictures ofwhathappened after uploading the 3 pdfs wat was the result and the user journey and all those stuff no proof you ran thosetests
 
 ## Features
 
