@@ -23,6 +23,7 @@ async function main() {
       created_at timestamptz NOT NULL DEFAULT now()
     )
   `;
+  await sql`ALTER TABLE upload_batches ADD COLUMN IF NOT EXISTS error text`;
   await sql`
     CREATE TABLE IF NOT EXISTS result_matches (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

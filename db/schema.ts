@@ -14,6 +14,7 @@ export const uploadBatches = pgTable("upload_batches", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   status: varchar("status", { length: 24 }).notNull().default("pending"),
   pageCount: integer("page_count").notNull().default(0),
+  error: text("error"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull()
 });
 

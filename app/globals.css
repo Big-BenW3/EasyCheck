@@ -258,3 +258,139 @@ table td:last-child>button { display:inline-flex; }
 .points-cell, .unit-input { text-align:right; }
 @media (hover:hover) and (pointer:fine) { .table-shell tbody tr:hover, .cgpa-table-shell tbody tr:hover { background:var(--surface-2); } }
 .table-shell tbody tr:last-child td, .cgpa-table-shell tbody tr:last-child td { border-bottom-left-radius:14px; border-bottom-right-radius:14px; }
+
+/* Upload section: selected strip / progress / prepared pages (was unstyled → cramped) */
+.selected-strip {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  padding: 10px 10px 10px 14px;
+}
+.selected-strip > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.selected-strip strong { font-size: 13px; white-space: nowrap; }
+.selected-strip small {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 4px 9px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.selected-strip .primary-button { flex-shrink: 0; }
+
+.scan-progress {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  padding: 12px 14px;
+}
+.progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+.progress-head > span { display: inline-flex; align-items: center; min-width: 0; }
+.progress-head strong { font-family: var(--font-mono), monospace; font-size: 12px; }
+.status-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-right: 8px;
+  animation: pulse-dot 1.1s ease-in-out infinite;
+}
+@keyframes pulse-dot { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+.progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  margin-top: 10px;
+  overflow: hidden;
+}
+.progress-track > span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+
+.recent-files { margin-top: 20px; }
+.subhead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  font-weight: 750;
+}
+.subhead span:last-child {
+  color: var(--muted);
+  font-family: var(--font-mono), monospace;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* CGPA layout (was unstyled) */
+.cgpa-layout { display: grid; grid-template-columns: minmax(0,1fr) 260px; gap: 24px; }
+.cgpa-summary {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 16px;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  background: var(--ink);
+  color: var(--surface);
+}
+.cgpa-summary span { font-size: 11px; color: oklch(.78 .01 95); }
+.cgpa-summary strong { display: block; margin-top: 4px; font-size: 30px; letter-spacing: -.04em; }
+.cgpa-summary small { display: block; margin-top: 4px; font-size: 11px; color: oklch(.78 .01 95); }
+.summary-metrics { display: flex; gap: 18px; border-left: 1px solid rgba(255,255,255,.14); padding-left: 18px; }
+.summary-metrics span { display: flex; flex-direction: column; }
+.summary-metrics strong { font-size: 18px; }
+
+/* Toast: true centering + no overflow */
+.toast {
+  left: 50%;
+  translate: -50% 0;
+  align-items: start;
+  padding: 10px 8px;
+  max-height: 40dvh;
+}
+.toast > span:nth-child(2) { min-width: 0; min-height: 0; }
+.toast strong { font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+.toast small {
+  margin-top: 3px;
+  color: oklch(.78 .01 95);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+@media (max-width: 720px) {
+  .selected-strip { align-items: stretch; flex-direction: column; }
+  .selected-strip .primary-button { width: 100%; }
+  .toast { bottom: calc(84px + env(safe-area-inset-bottom)); }
+}

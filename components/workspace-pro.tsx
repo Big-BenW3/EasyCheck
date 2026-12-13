@@ -178,20 +178,48 @@ export default function WorkspacePro() {
     const found:Match[]=[];
     let completed=0;
 
+    const sleep=(ms:number)=>new Promise(resolve=>window.setTimeout(resolve,ms));
+
     try {
+      // Phase 1: submit all batches. POST returns 202 { batchId } immediately —
+      // inference runs server-side and we poll below, so slow VLM calls can't
+      // time out the request the way a blocking await would.
+      const submitted:{batch:EnhancedImage[];batchId:string;globalIndex:number}[]=[];
       for(let i=0;i<batches.length;i+=2) {
         const group=batches.slice(i,i+2);
-        setProgressTitle(`Scanning batches ${i+1}-${Math.min(i+2,batches.length)} of ${batches.length}`);
-        const responses=await Promise.all(group.map(async(batch,index)=>{
-          const globalIndex=i+index;
-          const response=await fetch("/api/scan-results",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({regNumber,images:batch.map((image,imageIndex)=>({...image,dataUrl:image.dataUrl}))})});
-          if(!response.ok){ const data=await response.json(); throw new Error(data.error||"Batch scan failed"); }
-          const data=await response.json();
-          completed+=batch.length;
-          setProgress(Math.round((completed/images.length)*92));
-          return (data.matches||[]).map((match:Match)=>({...match,image_index:match.image_index+(globalIndex*5),sourceName:batch[match.image_index]?.name,sourceDataUrl:batch[match.image_index]?.dataUrl})) as Match[];
+        setProgressTitle(`Submitting batches ${i+1}-${Math.min(i+2,batches.length)} of ${batches.length}`);
+        const ids=await Promise.all(group.map(async(batch,index)=>{
+          const response=await fetch("/api/scan-results",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({regNumber,images:batch.map((image)=>({...image,dataUrl:image.dataUrl}))})});
+          const data=await response.json().catch(()=>({}));
+          if(!response.ok){ throw new Error(typeof data?.error=== "string"?data.error:"Batch scan failed"); }
+          if(!data?.batchId){ throw new Error("Scan queue did not accept this batch."); }
+          return {batch,batchId:data.batchId as string,globalIndex:i+index};
         }));
-        found.push(...responses.flat());
+        submitted.push(...ids);
+      }
+
+      // Phase 2: poll each batch until completed/failed (3s interval, 6min cap).
+      const deadline=Date.now()+6*60*1000;
+      const settled=new Set<string>();
+      setProgressTitle(`Scanning batches 1-${batches.length} of ${batches.length}`);
+      while(settled.size<submitted.length){
+        if(Date.now()>deadline) throw new Error("Scan timed out after 6 minutes. Check your connection and try fewer pages.");
+        await sleep(3000);
+        for(const item of submitted){
+          if(settled.has(item.batchId)) continue;
+          const poll=await fetch(`/api/scan-results?batchId=${encodeURIComponent(item.batchId)}`);
+          const data=await poll.json().catch(()=>({}));
+          if(!poll.ok) throw new Error(typeof data?.error=== "string"?data.error:"Batch scan failed");
+          if(data.status=== "completed"){
+            settled.add(item.batchId);
+            completed+=item.batch.length;
+            setProgress(Math.round((completed/images.length)*92));
+            setProgressTitle(`Scanning batches ${settled.size} of ${submitted.length} done`);
+            found.push(...(data.matches||[]).map((match:Match)=>({...match,image_index:match.image_index+(item.globalIndex*5),sourceName:item.batch[match.image_index]?.name,sourceDataUrl:item.batch[match.image_index]?.dataUrl})) as Match[]);
+          } else if(data.status=== "failed"){
+            throw new Error(typeof data?.error=== "string"?data.error:"Batch scan failed");
+          }
+        }
       }
 
       const merged=new Map<string,Match>();
@@ -206,7 +234,11 @@ export default function WorkspacePro() {
       notify({kind:"success",title:"Scan complete",message:`${unique.length} course${unique.length===1?"":"s"} found and saved for audit.`});
       window.setTimeout(()=>setTab("results"),650);
     } catch(error) {
-      notify({kind:"error",title:"Scan stopped",message:error instanceof Error?error.message:"The batch could not be scanned."});
+      const raw = error instanceof Error ? error.message : "The batch could not be scanned.";
+      // Safety net: backend already sends short messages, but clamp anything
+      // unexpected so it can never overflow the toast card.
+      const safe = raw.replace(/\s+/g, " ").trim().slice(0, 160);
+      notify({kind:"error",title:"Scan stopped",message:safe || "The batch could not be scanned."});
     } finally { setScanning(false); }
   }
 
