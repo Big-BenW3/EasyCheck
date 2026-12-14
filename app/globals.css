@@ -329,6 +329,42 @@ table td:last-child>button { display:inline-flex; }
 }
 .progress-track > span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 
+/* Uploading state: staged card + shimmer skeletons */
+.dropzone.is-busy { opacity: .8; cursor: wait; }
+.dropzone:disabled { cursor: wait; }
+.quiet-button:disabled, .primary-button:disabled { opacity: .55; cursor: not-allowed; }
+.upload-progress {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  padding: 12px 14px;
+}
+.upload-skeleton { margin-top: 12px; }
+.skeleton-card {
+  aspect-ratio: 4/5;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: linear-gradient(100deg, var(--surface-2) 40%, oklch(0.97 0.006 95) 50%, var(--surface-2) 60%);
+  background-size: 200% 100%;
+  animation: shimmer 1.2s ease-in-out infinite;
+}
+@keyframes shimmer { to { background-position: -200% 0; } }
+.more-tile {
+  aspect-ratio: 4/5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border: 1.5px dashed oklch(0.72 0.045 155);
+  border-radius: 11px;
+  background: var(--surface);
+  color: var(--accent-strong);
+}
+.more-tile strong { font-family: var(--font-mono), monospace; font-size: 16px; }
+.more-tile small { color: var(--muted); font-size: 10px; }
+
 .recent-files { margin-top: 20px; }
 .subhead {
   display: flex;

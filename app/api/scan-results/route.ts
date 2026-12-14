@@ -18,35 +18,8 @@ const schema = z.object({
     dataUrl: z.string().startsWith("data:image/"),
     likelyBlurry: z.boolean(),
     sharpness: z.number()
-  })).min(1).max(5)
+  })).min(1).max(4)
 });
-
-const responseSchema = {
-  type: "object",
-  properties: {
-    matches: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          subject_or_course: { type: "string" },
-          credit_unit: { type: ["number", "null"] },
-          matched_reg_no: { type: "string" },
-          ca_score: { type: ["number", "null"] },
-          exam_score: { type: ["number", "null"] },
-          total_score: { type: ["number", "null"] },
-          grade: { type: "string" },
-          image_clarity: { type: "string", enum: ["clear", "slightly_blurry", "unreadable_blurry"] },
-          is_math_valid: { type: "boolean" },
-          audit_note: { type: "string" },
-          image_index: { type: "number" }
-        },
-        required: ["subject_or_course", "credit_unit", "matched_reg_no", "ca_score", "exam_score", "total_score", "grade", "image_clarity", "is_math_valid", "audit_note", "image_index"]
-      }
-    }
-  },
-  required: ["matches"]
-};
 
 export async function POST(request: Request) {
   const session = await getSession();
@@ -87,17 +60,38 @@ async function runBatchInference(batchId: string, userId: string, regNumber: str
       image_url: { url: image.dataUrl }
     }));
     const prompt =
-      `Extract every course row belonging only to registration number ${regNumber}. ` +
-      `Ignore every other student row. For each row return subject_or_course, credit_unit (number or null), ` +
-      `matched_reg_no, ca_score (number or null), exam_score (number or null), total_score (number or null), ` +
-      `grade, image_clarity (clear | slightly_blurry | unreadable_blurry), is_math_valid (ca + exam == total), ` +
-      `audit_note, image_index (0-based index of the source image). ` +
-      images.map((image, index) =>
-        `Image index ${index}: ${image.name}. Client blur score ${image.sharpness}. likely_blurry=${image.likelyBlurry}.`
-      ).join(" ") +
-      ` Return JSON only, exactly {"matches": [...]}, no markdown, no commentary. Return null scores when unreadable.`;
+      `You are a meticulous academic transcript auditor. Your task is to extract course rows belonging ONLY to registration number: "${regNumber}".
+
+      Follow this strict step-by-step verification process for every image provided:
+      1. SCAN & ZOOM: Mentally zoom in and scan every table row one by one from top to bottom. Do not skip rows or rush.
+      2. EXACT ID MATCH: Check the registration number on each row character-by-character. Extract a row ONLY if it is an exact match for "${regNumber}". Ignore all other students, even if their registration number looks very similar (e.g., differs by one digit or letter).
+      3. ROW-BY-ROW EXTRACTION: For every confirmed match, carefully trace across the row from left to right so columns do not shift. Extract:
+        - "subject_or_course": Course code followed by course title (e.g., "MTH101 General Mathematics I").
+        - "credit_unit": Number or null.
+        - "matched_reg_no": The exact registration number read from that specific row.
+        - "ca_score": Number or null (return null if blurry/unreadable—do not guess).
+        - "exam_score": Number or null (return null if blurry/unreadable—do not guess).
+        - "total_score": Number or null (return null if blurry/unreadable—do not guess).
+        - "grade": Letter grade or string (e.g., "A", "B", "F") or null if unreadable.
+        - "image_clarity": "clear" | "slightly_blurry" | "unreadable_blurry".
+        - "is_math_valid": Boolean. Check if ca_score + exam_score === total_score. (Set to false if they do not add up, or null if any score is null).
+        - "audit_note": Briefly note any row alignment issues, blurriness, or math discrepancies found during your check.
+        - "image_index": 0-based index of the source image.
+      4. DOUBLE-CHECK & RE-VERIFY: Before generating the final output, re-verify every extracted row against the image to ensure:
+        - No row from a neighboring student was accidentally included.
+        - No matching row for "${regNumber}" was missed.
+        - The scores and grades align with the exact horizontal row of the course.
+
+      Image metadata for context:
+      ${images.map((image, index) => `- Image index ${index}: "${image.name}" (Client blur score: ${image.sharpness}, likely_blurry: ${image.likelyBlurry})`).join("\n")}
+
+      OUTPUT FORMAT:
+      Return valid JSON only, matching this exact structure: {"matches": [...]}. 
+      Do not include markdown formatting (\`\`\`json), explanations, or commentary.
+      `.trim();
 
     let content: string | null = null;
+
     let lastError: unknown = null;
     // Retry transient network/DNS failures and model-overload errors (flaky networks).
     // Never retry auth errors (401 / invalid key) — they need a key fix, not a retry.
@@ -130,8 +124,11 @@ async function runBatchInference(batchId: string, userId: string, regNumber: str
           const text = await apiResponse.text().catch(() => "");
           throw new Error(extractProviderMessage({ status: apiResponse.status, message: text || apiResponse.statusText }));
         }
-        const data = await apiResponse.json() as { choices?: Array<{ message?: { content?: string | null } }> };
-        content = data.choices?.[0]?.message?.content ?? null;
+        const data = await apiResponse.json() as { choices?: Array<{ message?: { content?: string | null; reasoning_content?: string | null } }> };
+        const message = data.choices?.[0]?.message;
+        // Thinking models may put the final JSON in reasoning_content when the
+        // content block is empty — accept either.
+        content = message?.content?.trim() ? message.content : message?.reasoning_content ?? null;
         if (!content) throw new Error("Empty response from scan model");
         lastError = null;
         break;
@@ -238,23 +235,36 @@ function extractProviderMessage(error: unknown): string {
   return raw;
 }
 
-// Parse the model JSON, tolerating markdown fences or leading commentary.
+// Parse the model JSON, tolerating markdown fences, leading commentary, or a
+// reasoning trace — tries the last {"matches"...} block first, then the
+// widest substring, and returns {matches: []} when nothing parses.
 function parseMatches(content: string): { matches: Array<Record<string, unknown>> } {
   const text = String(content).trim();
-  try {
-    const parsed = JSON.parse(text) as { matches?: unknown };
-    if (Array.isArray(parsed?.matches)) return { matches: parsed.matches as Array<Record<string, unknown>> };
-    return { matches: [] };
-  } catch { /* fall through to substring extraction */ }
+  const candidates: string[] = [text];
+  const last = extractLastMatchesJson(text);
+  if (last && last !== text) candidates.push(last);
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start >= 0 && end > start) {
+    const sub = text.slice(start, end + 1);
+    if (!candidates.includes(sub)) candidates.push(sub);
+  }
+  for (const candidate of candidates) {
     try {
-      const parsed = JSON.parse(text.slice(start, end + 1)) as { matches?: unknown };
+      const parsed = JSON.parse(candidate) as { matches?: unknown };
       if (Array.isArray(parsed?.matches)) return { matches: parsed.matches as Array<Record<string, unknown>> };
-    } catch { /* return empty below */ }
+    } catch { /* try next candidate */ }
   }
   return { matches: [] };
+}
+
+function extractLastMatchesJson(text: string): string | null {
+  const keyIndex = text.lastIndexOf('"matches"');
+  if (keyIndex < 0) return null;
+  const open = text.lastIndexOf("{", keyIndex);
+  const end = text.lastIndexOf("}");
+  if (open < 0 || end <= open) return null;
+  return text.slice(open, end + 1);
 }
 
 // Map technical provider failures to short toast-safe messages (keep under ~140 chars).
@@ -321,20 +331,7 @@ export async function GET(request: Request) {
 
     const seen = new Set<string>();
     const matches = rows
-      .map((row) => ({
-        subject_or_course: row.subjectOrCourse,
-        credit_unit: row.creditUnit,
-        matched_reg_no: row.matchedRegNo,
-        ca_score: toNumber(row.caScore),
-        exam_score: toNumber(row.examScore),
-        total_score: toNumber(row.totalScore),
-        grade: row.grade,
-        image_clarity: row.imageClarity as "clear" | "slightly_blurry" | "unreadable_blurry",
-        is_math_valid: row.isMathValid,
-        audit_note: row.auditNote,
-        image_index: row.imageIndex,
-        sourceName: row.sourceFilename ?? undefined
-      }))
+      .map(toMatch)
       // De-duplicate identical course names so a re-scan reads cleanly across refreshes.
       .filter((match) => {
         const key = match.subject_or_course.trim().toLowerCase();

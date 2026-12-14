@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 const reg = "20241434122";
-const name = "Chinedu Okoro";
+const name = "Benedict";
 
 test.setTimeout(120_000);
 

@@ -17,22 +17,43 @@ type CourseOverride = { grade?:string; units?:number; excluded?:boolean };
 
 const spring = { type:"spring" as const, stiffness:400, damping:30 };
 
+// Snapshot of the last signed-in profile (if any) so the workspace opens
+// with familiar details before the session check completes.
+function readSavedProfile(): { fullName: string; registrationNumber: string } {
+  if (typeof window === "undefined") return { fullName: "", registrationNumber: "" };
+  try {
+    const saved = window.localStorage.getItem("easycheck-profile");
+    if (!saved) return { fullName: "", registrationNumber: "" };
+    const profile = JSON.parse(saved) as { fullName?: unknown; registrationNumber?: unknown };
+    return {
+      fullName: typeof profile.fullName === "string" ? profile.fullName : "",
+      registrationNumber: typeof profile.registrationNumber === "string" ? profile.registrationNumber : ""
+    };
+  } catch {
+    window.localStorage.removeItem("easycheck-profile");
+    return { fullName: "", registrationNumber: "" };
+  }
+}
+
 export default function WorkspacePro() {
   const [tab,setTab] = useState<Tab>("scan");
   const [authOpen,setAuthOpen] = useState(true);
-  const [authReady,setAuthReady] = useState(false);
   const [authMode,setAuthMode] = useState<"login"|"register">("login");
   const [showReg,setShowReg] = useState(false);
   const [authBusy,setAuthBusy] = useState(false);
   const [authError,setAuthError] = useState("");
-  const [fullName,setFullName] = useState("");
-  const [regNumber,setRegNumber] = useState("");
+  const [fullName,setFullName] = useState(() => readSavedProfile().fullName);
+  const [regNumber,setRegNumber] = useState(() => readSavedProfile().registrationNumber);
   const [profileOpen,setProfileOpen] = useState(false);
   const [images,setImages] = useState<EnhancedImage[]>([]);
   const [matches,setMatches] = useState<Match[]>([]);
   const [scanning,setScanning] = useState(false);
   const [progress,setProgress] = useState(0);
   const [progressTitle,setProgressTitle] = useState("Preparing pages");
+  const [uploading,setUploading] = useState(false);
+  const [uploadStage,setUploadStage] = useState("");
+  const [uploadDone,setUploadDone] = useState(0);
+  const [uploadTotal,setUploadTotal] = useState(0);
   const [sourceOpen,setSourceOpen] = useState(false);
   const [sourceMatch,setSourceMatch] = useState<Match|null>(null);
   const [scale,setScale] = useState<5|4>(5);
@@ -53,11 +74,7 @@ export default function WorkspacePro() {
         loadPersisted();
       }
       else { setAuthOpen(true); setCgpaLoaded(true); }
-      setAuthReady(true);
-    }).catch(()=>{ setAuthReady(true); setAuthOpen(true); setCgpaLoaded(true); });
-
-    const saved=window.localStorage.getItem("easycheck-profile");
-    if(saved){try{const profile=JSON.parse(saved);setFullName(profile.fullName||"");setRegNumber(profile.registrationNumber||"");}catch{window.localStorage.removeItem("easycheck-profile")}};
+    }).catch(()=>{ setAuthOpen(true); setCgpaLoaded(true); });
   },[]);
 
   // Persist CGPA scale + per-course overrides (debounced) so GPA survives a refresh.
@@ -122,26 +139,47 @@ export default function WorkspacePro() {
   }
 
   async function handleFiles(files:FileList|null) {
-    if(!files) return;
+    if(!files||uploading||scanning) return;
     const selected=[...files].filter(file=>file.type.startsWith("image/")||file.type=== "application/pdf").slice(0,60);
     if(!selected.length){ notify({kind:"error",title:"No supported files",message:"Choose PDF, JPG, or PNG result sheets."}); return; }
     if(selected.length!==files.length) notify({kind:"info",title:"Upload limit applied",message:"EasyCheck uses the first 60 supported files."});
+    setUploading(true);
+    setUploadDone(0);
+    setUploadTotal(selected.length);
     try {
-      setProgressTitle("Rendering & enhancing pages");
+      setUploadStage("Reading files…");
       const pageFiles:File[]=[];
-      for(const file of selected){
+      for(let i=0;i<selected.length;i++){
+        const file=selected[i];
+        setUploadStage(file.type=== "application/pdf"?`Rendering PDF ${i+1} of ${selected.length}…`:`Reading image ${i+1} of ${selected.length}…`);
         if(file.type=== "application/pdf"){
           const pages=await pdfToPageFiles(file);
           pageFiles.push(...pages.map(page=>page.file));
         } else pageFiles.push(file);
+        setUploadDone(i+1);
       }
       if(pageFiles.length>60) pageFiles.splice(60);
-      const enhanced=await Promise.all(pageFiles.map(file=>enhanceImage(file)));
+      setUploadTotal(pageFiles.length);
+      setUploadDone(0);
+      setUploadStage(`Enhancing ${pageFiles.length} page${pageFiles.length===1?"":"s"}…`);
+      // Enhance in small parallel chunks so the progress bar stays alive.
+      const enhanced:EnhancedImage[]=[];
+      const CHUNK=6;
+      for(let i=0;i<pageFiles.length;i+=CHUNK){
+        const chunk=await Promise.all(pageFiles.slice(i,i+CHUNK).map(file=>enhanceImage(file)));
+        enhanced.push(...chunk);
+        setUploadDone(Math.min(i+CHUNK,pageFiles.length));
+      }
       setImages(enhanced);
       const blurry=enhanced.filter(image=>image.likelyBlurry).length;
       notify(blurry ? {kind:"error",title:`${blurry} page${blurry===1?"":"s"} may be blurry`,message:"Blurry pages will be blocked from verified GPA."} : {kind:"success",title:"Pages prepared",message:`${enhanced.length} page${enhanced.length===1?"":"s"} ready for scanning.`});
     } catch(error) {
       notify({kind:"error",title:"File processing failed",message:error instanceof Error?error.message:"Try smaller PDF, JPG, or PNG files."});
+    } finally {
+      // Clear the input so the same file can be picked again.
+      if(inputRef.current) inputRef.current.value="";
+      setUploading(false);
+      setUploadStage("");
     }
   }
 
@@ -174,7 +212,7 @@ export default function WorkspacePro() {
     setScanning(true); setProgress(4); setProgressTitle("Enhancing & validating pages");
 
     const batches:EnhancedImage[][]=[];
-    for(let i=0;i<images.length;i+=5) batches.push(images.slice(i,i+5));
+    for(let i=0;i<images.length;i+=4) batches.push(images.slice(i,i+4));
     const found:Match[]=[];
     let completed=0;
 
@@ -198,13 +236,17 @@ export default function WorkspacePro() {
         submitted.push(...ids);
       }
 
-      // Phase 2: poll each batch until completed/failed (3s interval, 6min cap).
-      const deadline=Date.now()+6*60*1000;
+      // Phase 2: poll each batch until completed/failed (3s interval).
+      // Deadline scales with batch count — 60 pages = 15 batches needs far
+      // more than a flat 6 minutes of model time.
+      const deadline=Date.now()+Math.max(6*60*1000,submitted.length*150*1000);
+      const pollStart=Date.now();
       const settled=new Set<string>();
       setProgressTitle(`Scanning batches 1-${batches.length} of ${batches.length}`);
       while(settled.size<submitted.length){
-        if(Date.now()>deadline) throw new Error("Scan timed out after 6 minutes. Check your connection and try fewer pages.");
+        if(Date.now()>deadline) throw new Error(`Scan timed out with ${submitted.length-settled.size} of ${submitted.length} batches pending. Try fewer pages per scan.`);
         await sleep(3000);
+        if(settled.size<submitted.length) setProgressTitle(`Waiting on model… ${Math.floor((Date.now()-pollStart)/1000)}s (${settled.size}/${submitted.length} done)`);
         for(const item of submitted){
           if(settled.has(item.batchId)) continue;
           const poll=await fetch(`/api/scan-results?batchId=${encodeURIComponent(item.batchId)}`);
@@ -215,7 +257,7 @@ export default function WorkspacePro() {
             completed+=item.batch.length;
             setProgress(Math.round((completed/images.length)*92));
             setProgressTitle(`Scanning batches ${settled.size} of ${submitted.length} done`);
-            found.push(...(data.matches||[]).map((match:Match)=>({...match,image_index:match.image_index+(item.globalIndex*5),sourceName:item.batch[match.image_index]?.name,sourceDataUrl:item.batch[match.image_index]?.dataUrl})) as Match[]);
+            found.push(...(data.matches||[]).map((match:Match)=>({...match,image_index:match.image_index+(item.globalIndex*4),sourceName:item.batch[match.image_index]?.name,sourceDataUrl:item.batch[match.image_index]?.dataUrl})) as Match[]);
           } else if(data.status=== "failed"){
             throw new Error(typeof data?.error=== "string"?data.error:"Batch scan failed");
           }
@@ -271,15 +313,16 @@ export default function WorkspacePro() {
     <main className="workspace">
       <AnimatePresence mode="wait">
         {tab=== "scan"&&<motion.section key="scan" className="view-enter" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-4}} transition={spring}>
-          <div className="section-heading"><div><p className="eyebrow">Result workspace</p><h1>Scan result sheets</h1></div><button className="quiet-button" type="button" onClick={()=>{setImages([]);setMatches([]);setProgress(0)}}>Reset</button></div>
+          <div className="section-heading"><div><p className="eyebrow">Result workspace</p><h1>Scan result sheets</h1></div><button className="quiet-button" type="button" disabled={uploading||scanning} onClick={()=>{setImages([]);setMatches([]);setProgress(0)}}>Reset</button></div>
           <div className="scan-layout"><div>
-            <motion.button className="dropzone" type="button" whileTap={{scale:.995}} onClick={()=>inputRef.current?.click()} onDragOver={event=>event.preventDefault()} onDrop={event=>{event.preventDefault();handleFiles(event.dataTransfer.files)}}>
+            <motion.button className={`dropzone ${uploading?"is-busy":""}`} type="button" whileTap={uploading||scanning?undefined:{scale:.995}} disabled={uploading||scanning} aria-busy={uploading} onClick={()=>inputRef.current?.click()} onDragOver={event=>event.preventDefault()} onDrop={event=>{event.preventDefault();handleFiles(event.dataTransfer.files)}}>
               <input ref={inputRef} hidden type="file" accept="application/pdf,image/*" multiple onChange={event=>handleFiles(event.target.files)} />
-              <span className="dropzone-icon"><ImageUp /></span><span className="dropzone-copy"><strong>Upload Result Sheets</strong><small>Drop photos here or <u>browse files</u></small></span><span className="dropzone-meta">Up to 60 images · JPG, PNG, HEIC</span>
+              <span className="dropzone-icon">{uploading?<LoaderCircle className="spin" />:<ImageUp />}</span><span className="dropzone-copy"><strong>{uploading?"Uploading pages…":"Upload Result Sheets"}</strong><small>{uploading?(uploadStage||"Working on your files…"):<span>Drop photos here or <u>browse files</u></span>}</small></span><span className="dropzone-meta">Up to 60 files · PDF, JPG, PNG, HEIC</span>
             </motion.button>
-            {images.length>0&&<motion.div className="selected-strip" initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} transition={spring}><span><strong>{images.length} selected</strong><small>{images.filter(image=>image.likelyBlurry).length} may need review</small></span><button className="primary-button" type="button" disabled={scanning} onClick={startScan}>{scanning?<LoaderCircle className="spin" />:<ScanLine />}<span>{scanning?"Scanning":"Start scanning"}</span></button></motion.div>}
+            {uploading&&<motion.div className="upload-progress" role="status" aria-live="polite" initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} transition={spring}><div className="progress-head"><span><LoaderCircle className="spin" />{uploadStage||"Uploading…"}</span><strong>{uploadTotal?Math.round((uploadDone/uploadTotal)*100):0}%</strong></div><div className="progress-track"><motion.span animate={{width:`${uploadTotal?Math.round((uploadDone/uploadTotal)*100):0}%`}} transition={{duration:.28,ease:"easeOut"}} /></div><div className="file-grid upload-skeleton">{Array.from({length:6}).map((_,skeletonIndex)=><div key={skeletonIndex} className="skeleton-card" />)}</div></motion.div>}
+            {images.length>0&&!uploading&&<motion.div className="selected-strip" initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} transition={spring}><span><strong>{images.length} selected</strong><small>{images.filter(image=>image.likelyBlurry).length} may need review</small></span><button className="primary-button" type="button" disabled={scanning} onClick={startScan}>{scanning?<LoaderCircle className="spin" />:<ScanLine />}<span>{scanning?"Scanning":"Start scanning"}</span></button></motion.div>}
             {scanning&&<div className="scan-progress"><div className="progress-head"><span><b className="status-dot" />{progressTitle}</span><strong>{progress}%</strong></div><div className="progress-track"><motion.span animate={{width:`${progress}%`}} transition={{duration:.28,ease:"easeOut"}} /></div></div>}
-            {images.length>0&&<div className="recent-files"><div className="subhead"><span>Prepared pages</span><span>{images.length} pages</span></div><div className="file-grid">{images.slice(0,12).map((image,index)=><motion.div className="file-card" key={`${image.name}-${index}`} initial={{opacity:0,scale:.94,y:5}} animate={{opacity:1,scale:1,y:0}} transition={{...spring,delay:index*.035}}><img src={image.dataUrl} alt={image.name}/><span className={`file-card-status ${image.likelyBlurry?"warn":""}`}>{image.likelyBlurry?<TriangleAlert />:<Check />}</span></motion.div>)}</div></div>}
+            {images.length>0&&!uploading&&<div className="recent-files"><div className="subhead"><span>Prepared pages</span><span>{images.length} pages</span></div><div className="file-grid">{images.slice(0,12).map((image,index)=><motion.div className="file-card" key={`${image.name}-${index}`} initial={{opacity:0,scale:.94,y:5}} animate={{opacity:1,scale:1,y:0}} transition={{...spring,delay:index*.035}}><img src={image.dataUrl} alt={image.name}/><span className={`file-card-status ${image.likelyBlurry?"warn":""}`}>{image.likelyBlurry?<TriangleAlert />:<Check />}</span></motion.div>)}{images.length>12&&<div className="more-tile"><strong>+{images.length-12}</strong><small>more</small></div>}</div></div>}
           </div><aside><div className="rail-card"><div className="rail-head"><strong>Scan health</strong><span className="live-label"><b />Ready</span></div><div className="health-ring"><div><strong>{images.length?Math.round(92-Math.max(0,...images.map(image=>image.likelyBlurry?18:0))):92}</strong><small>quality</small></div></div><div className="health-list"><div><span><CircleCheck />Clear pages</span><strong>{images.filter(image=>!image.likelyBlurry).length}</strong></div><div><span><TriangleAlert />Review needed</span><strong>{images.filter(image=>image.likelyBlurry).length}</strong></div></div></div></aside></div>
         </motion.section>}
 

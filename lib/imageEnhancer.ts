@@ -33,7 +33,9 @@ function laplacianVariance(pixels: Uint8ClampedArray, width: number, height: num
 
 export async function enhanceImage(file: File): Promise<EnhancedImage> {
   const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  // Keep enough pixels for small print: cap the long edge at 2560px so a
+  // 4000px phone photo keeps ~64% of its linear resolution instead of 40%.
+  const scale = Math.min(1, 2560 / Math.max(bitmap.width, bitmap.height));
   const width = Math.max(1, Math.round(bitmap.width * scale));
   const height = Math.max(1, Math.round(bitmap.height * scale));
   const canvas = document.createElement("canvas");
@@ -59,7 +61,7 @@ export async function enhanceImage(file: File): Promise<EnhancedImage> {
 
   return {
     name: file.name,
-    dataUrl: canvas.toDataURL("image/jpeg", 0.82),
+    dataUrl: canvas.toDataURL("image/jpeg", 0.9),
     likelyBlurry: sharpness < 180,
     sharpness: Math.round(sharpness),
     width,

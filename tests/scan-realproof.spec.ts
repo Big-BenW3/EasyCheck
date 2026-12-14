@@ -3,11 +3,11 @@ import { test, expect } from "@playwright/test";
 // UI/pipeline proof for the parts that do NOT need a live model:
 //  - the REAL uploaded photo renders in the source-photo modal (no more mock preview)
 //  - the results table + CGPA auto-fill from a scan
-// Only the Gemini extraction response is intercepted here (the GEMINI_API_KEY project is
-// suspended -> 403), so results are attached to the actual uploaded page images.
+// Only the AI boundary is intercepted: POST queues a batch (202) and the
+// poll endpoint reports it completed, so results attach to the actual uploads.
 
 const reg = "20241434122";
-const name = "Chinedu Okoro";
+const name = "Benedict";
 const testDir = "C:\\Users\\HP\\Desktop\\Project 0\\ResultChecker\\test-results\\pdf-previews";
 
 test.setTimeout(120_000);
@@ -19,16 +19,23 @@ test("real source photo renders and CGPA auto-fills from scan (AI boundary mocke
   await page.goto("/");
   await expect(page.getByRole("dialog")).toBeVisible({ timeout: 15_000 });
 
-  // Intercept only the AI extraction call.
-  await page.route("**/api/scan-results", async (route) => {
+  // Intercept only the AI boundary: instant 202 queue + completed poll.
+  const fakeMatches = [
+    { subject_or_course: "PHY101 Mechanics and Properties of Matter", credit_unit: 3, matched_reg_no: reg, ca_score: 29, exam_score: 58, total_score: 87, grade: "A", image_clarity: "clear", is_math_valid: true, audit_note: "Verified", image_index: 0 },
+    { subject_or_course: "GST111 Communication in English", credit_unit: 2, matched_reg_no: reg, ca_score: 23, exam_score: 48, total_score: 71, grade: "A", image_clarity: "clear", is_math_valid: true, audit_note: "Verified", image_index: 1 }
+  ];
+  await page.route("**/api/scan-results**", async (route) => {
     if (route.request().method() === "POST") {
+      await route.fulfill({
+        status: 202,
+        contentType: "application/json",
+        body: JSON.stringify({ batchId: "test-batch-1", status: "processing" })
+      });
+    } else if (route.request().url().includes("batchId=")) {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ matches: [
-          { subject_or_course: "PHY101 Mechanics and Properties of Matter", credit_unit: 3, matched_reg_no: reg, ca_score: 29, exam_score: 58, total_score: 87, grade: "A", image_clarity: "clear", is_math_valid: true, audit_note: "Verified", image_index: 0 },
-          { subject_or_course: "GST111 Communication in English", credit_unit: 2, matched_reg_no: reg, ca_score: 23, exam_score: 48, total_score: 71, grade: "A", image_clarity: "clear", is_math_valid: true, audit_note: "Verified", image_index: 1 }
-        ]})
+        body: JSON.stringify({ batchId: "test-batch-1", status: "completed", error: null, matches: fakeMatches })
       });
     } else {
       await route.fallback();

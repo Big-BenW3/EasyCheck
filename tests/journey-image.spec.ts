@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-const name = "Chinedu Okoro";
+const name = "Benedict";
 const reg = "20241434122";
 const testDir = "C:\\Users\\HP\\Desktop\\Project 0\\ResultChecker\\test-results\\pdf-previews";
 
@@ -30,11 +30,26 @@ test("upload PNG sheets and capture user journey", async ({ page, request }) => 
   await expect(page.getByText(/2 selected|2 may need review/)).toBeVisible({ timeout: 30_000 });
   await page.screenshot({ path: "test-results/proof-03-selected.png", fullPage: true });
 
+  // Mocked AI boundary: instant 202 queue + completed poll (screenshots only).
+  const fakeMatches = [
+    { subject_or_course: "PHY101 Mechanics and Properties of Matter", credit_unit: 3, matched_reg_no: reg, ca_score: 29, exam_score: 58, total_score: 87, grade: "A", image_clarity: "clear", is_math_valid: true, audit_note: "Verified", image_index: 0 },
+    { subject_or_course: "GST111 Communication in English", credit_unit: 2, matched_reg_no: reg, ca_score: 23, exam_score: 48, total_score: 71, grade: "A", image_clarity: "clear", is_math_valid: true, audit_note: "Verified", image_index: 1 }
+  ];
+  await page.route("**/api/scan-results**", async (route) => {
+    if (route.request().method() === "POST") {
+      await route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ batchId: "journey-img-1", status: "processing" }) });
+    } else if (route.request().url().includes("batchId=")) {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ batchId: "journey-img-1", status: "completed", error: null, matches: fakeMatches }) });
+    } else {
+      await route.fallback();
+    }
+  });
+
   await page.getByRole("button", { name: "Start scanning" }).click();
-  await expect(page.getByText("Scanning batch")).toBeVisible();
+  await expect(page.getByText(/Submitting batches|Scanning batches|Waiting on model/)).toBeVisible();
   await page.screenshot({ path: "test-results/proof-04-scanning.png", fullPage: true });
 
-  await page.waitForTimeout(4_000);
+  await expect(page.getByText("Scan complete")).toBeVisible({ timeout: 60_000 });
   await page.screenshot({ path: "test-results/proof-05-progress.png", fullPage: true });
 
   await page.getByRole("button", { name: "Results" }).first().click();
